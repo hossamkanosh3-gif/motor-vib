@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>HK Power Up · STM32 Tilt & AI Telemetry</title>
+  <title>Tilt Guard · HK Power Up</title>
   <style>
     :root {
       --bg: #f3f6fa;
@@ -114,7 +114,7 @@
 
     h1 {
       margin: 0;
-      font-size: 18px;
+      font-size: 19px;
       font-weight: 700;
       letter-spacing: -0.01em;
     }
@@ -356,10 +356,10 @@
         </div>
         <div>
           <div class="title-row">
-            <h1>HK Power Up · STM32 Tilt & AI Telemetry</h1>
+            <h1>Tilt Guard</h1>
             <span class="pill" id="connPill"><span class="dot"></span><span id="connText">DISCONNECTED</span></span>
           </div>
-          <div class="meta">Baseline X=-0.190, Y=0.045, Z=1.015 · MPU-6500 (PB12/PB13) · PWM PA9 · 115200 baud</div>
+          <div class="meta">HK Power Up · Baseline X=-0.190, Y=0.045, Z=1.015 · MPU-6500 · PWM PA9 · 115200 baud</div>
         </div>
       </div>
 
@@ -460,7 +460,7 @@
     const MAX_HISTORY  = 80;
 
     const app = {
-      mode: 'DISCONNECTED', // DISCONNECTED | STANDBY | BLUETOOTH | SERIAL | DEMO
+      mode: 'DISCONNECTED',
       hasData: false,
       port: null,
       reader: null,
@@ -819,7 +819,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'stm32-tilt-telemetry.csv';
+      a.download = 'tilt-guard-telemetry.csv';
       a.click();
       URL.revokeObjectURL(url);
     }
@@ -838,7 +838,6 @@
       const maxVal = 0.75;
       const yFor = (v) => h - 18 - (Math.min(v, maxVal) / maxVal) * (h - 32);
 
-      // Threshold lines
       ctx.setLineDash([4, 4]);
       ctx.strokeStyle = '#d97706';
       ctx.beginPath(); ctx.moveTo(0, yFor(NORMAL_LIMIT)); ctx.lineTo(w, yFor(NORMAL_LIMIT)); ctx.stroke();
@@ -867,7 +866,6 @@
       if (!app.history.length) return;
       const stepW = (w - 24) / Math.max(MAX_HISTORY - 1, 1);
 
-      // Cutoff shading
       app.history.forEach((pt, i) => {
         const x = i * stepW + 12;
         if (!pt.motor) {
@@ -876,7 +874,6 @@
         }
       });
 
-      // PWM step line
       ctx.strokeStyle = '#0f766e';
       ctx.lineWidth = 2.2;
       ctx.beginPath();

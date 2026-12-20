@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HK Power Up | STM32 Motor Tilt & AI Telemetry</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-base: #f4f7fb;
+      --bg-surface: #ffffff;
+      --border-subtle: rgba(15, 23, 42, 0.12);
+      --text-main: #0f172a;
+      --text-muted: #475569;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background-color: var(--bg-base);
+      background-image:
+        radial-gradient(circle at 10% 8%, rgba(2, 132, 199, 0.08), transparent 36%),
+        radial-gradient(circle at 90% 10%, rgba(15, 118, 110, 0.08), transparent 38%),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cg fill='none' stroke='%230f172a' stroke-opacity='0.045' stroke-width='1'%3E%3Cpath d='M0 55h220M0 110h220M0 165h220M55 0v220M110 0v220M165 0v220'/%3E%3Ccircle cx='110' cy='110' r='58' stroke-dasharray='5 4'/%3E%3Ccircle cx='110' cy='110' r='34'/%3E%3Ccircle cx='110' cy='110' r='12'/%3E%3Cpath d='M110 38v14M110 168v14M38 110h14M168 110h14'/%3E%3C/g%3E%3C/svg%3E");
+      color: var(--text-main);
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    .mono {
+      font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pro-card {
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid var(--border-subtle);
+      backdrop-filter: blur(10px);
+      border-radius: 1rem;
+      box-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+    }
+
+    .danger-edge-overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 40;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+    body.in-heavy-danger .danger-edge-overlay {
+      opacity: 1;
+      animation: heavyEdgeFlash 0.8s ease-in-out infinite alternate;
+    }
+    @keyframes heavyEdgeFlash {
+      0% { box-shadow: inset 0 0 70px rgba(37, 99, 235, 0.45), inset 0 0 22px rgba(220, 38, 38, 0.35); }
+      100% { box-shadow: inset 0 0 110px rgba(220, 38, 38, 0.55), inset 0 0 34px rgba(14, 165, 233, 0.45); }
+    }
+
+    .card-active-normal { border-color: #64748b !important; box-shadow: 0 0 0 2px rgba(100, 116, 139, 0.22); }
+    .card-active-light { border-color: #10b981 !important; box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28); }
+    .card-active-heavy { border-color: #2563eb !important; animation: heavyCardPulse 0.7s ease-in-out infinite alternate; }
+    @keyframes heavyCardPulse {
+      0% { box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.55), 0 12px 30px rgba(37, 99, 235, 0.25); }
+      100% { box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.65), 0 12px 34px rgba(220, 38, 38, 0.28); }
+    }
+
+    .led-dot { width: 14px; height: 14px; border-radius: 9999px; display: inline-block; transition: all 0.2s ease; }
+    .led-white-on { background: #f8fafc; border: 2px solid #475569; box-shadow: 0 0 10px rgba(100, 116, 139, 0.55); }
+    .led-green-on { background: #10b981; box-shadow: 0 0 12px rgba(16, 185, 129, 0.75); }
+    .led-blue-on { background: #2563eb; box-shadow: 0 0 14px rgba(37, 99, 235, 0.85); animation: pulseDot 0.45s infinite alternate; }
+    .buzzer-on { background: #dc2626; box-shadow: 0 0 14px rgba(220, 38, 38, 0.85); animation: pulseDot 0.35s infinite alternate; }
+    @keyframes pulseDot { from { transform: scale(0.94); } to { transform: scale(1.18); } }
+  </style>
+</head>
+<body class="antialiased" dir="ltr">
+  <div id="dangerEdgeOverlay" class="danger-edge-overlay" aria-hidden="true"></div>
+
+  <div id="toastBox" class="fixed bottom-5 right-5 z-50 hidden max-w-md rounded-xl border border-sky-500/35 bg-slate-900 px-4 py-3 text-xs font-medium text-white shadow-xl">
+    <div class="flex items-center justify-between gap-3">
+      <span id="toastText"></span>
+      <button id="toastClose" class="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-700">Close</button>
+    </div>
+  </div>
+
+  <!-- Top Header -->
+  <header class="sticky top-0 z-30 border-b border-slate-200/90 bg-white/90 backdrop-blur-md">
+    <div class="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div class="flex items-center gap-3">
+        <div class="flex h-11 w-11 items-center justify-center rounded-xl border border-sky-600/25 bg-sky-50 text-sky-700">
+          <svg class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2.1" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="4" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-base font-extrabold tracking-tight text-slate-900 sm:text-lg">HK Power Up · STM32 Tilt & AI Telemetry</h1>
+            <span id="connBadge" class="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+              <span id="connDot" class="h-2 w-2 rounded-full bg-slate-400"></span>
+              DISCONNECTED
+            </span>
+          </div>
+          <p class="mono text-[11px] text-slate-500">
+            Baseline: X=-0.190, Y=0.045, Z=1.015 · MPU-6500 (PB12/PB13) · PWM PA9 · 115200 baud
+          </p>
+        </div>
+      </div>
+
+      <!-- Bluetooth / Serial / Demo Lifecycle Controls -->
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="btnBtConnect" class="rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-sky-700">
+          Connect Bluetooth
+        </button>
+        <button id="btnSerialConnect" class="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50">
+          Connect Serial
+        </button>
+        <button id="btnDisconnect" disabled class="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45">
+          Disconnect
+        </button>
+        <button id="btnDemoMode" class="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100">
+          Start Demo
+        </button>
+        <button id="btnExportCsv" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50">
+          Export CSV
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Connection Standby / OS Bluetooth Info Banner -->
+  <div class="mx-auto max-w-[1440px] px-4 pt-4 sm:px-6">
+    <div id="linkBanner" class="pro-card flex flex-col justify-between gap-2 border-slate-200 px-4 py-3 text-xs sm:flex-row sm:items-center">
+      <div class="flex items-center gap-2.5">
+        <span id="linkSignal" class="h-2.5 w-2.5 rounded-full bg-slate-400"></span>
+        <span id="linkStatusText" class="font-semibold text-slate-800">
+          Disconnected — Link halted, timers cleared, and telemetry paused.
+        </span>
+      </div>
+      <span class="text-[11px] text-slate-500">
+        Note: Browsers cannot directly launch Windows/macOS Bluetooth settings or Classic SPP COM ports; pair in OS Bluetooth first for Web Serial, or use BLE UART (NUS) for Web Bluetooth.
+      </span>
+    </div>
+  </div>
+
+  <!-- Main Workspace + Compact Side Serial Monitor -->
+  <main class="mx-auto grid max-w-[1440px] grid-cols-1 gap-5 px-4 py-5 sm:px-6 xl:grid-cols-12">
+    <div class="space-y-5 xl:col-span-9">
+      <!-- Status & Early Danger Banner -->
+      <section id="alertBanner" class="pro-card flex flex-col justify-between gap-3 border-slate-200 p-4 sm:flex-row sm:items-center">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="bannerTitle" class="text-sm font-extrabold text-slate-900 sm:text-base">Standby — No Active Link</span>
+            <span id="bannerTag" class="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">IDLE</span>
+          </div>
+          <p id="bannerSub" class="mt-0.5 text-xs text-slate-600 sm:text-sm">
+            Connect via Bluetooth or Serial to enter standby readiness until the first STM32 frame arrives.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+            <span class="text-slate-500">Tilt:</span>
+            <strong id="liveTilt" class="mono ml-1 text-slate-900">NONE</strong>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+            <span class="text-slate-500">Motor:</span>
+            <strong id="liveMotor" class="mono ml-1 text-slate-900">OFF</strong>
+          </div>
+          <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5">
+            <span class="text-slate-500">PWM:</span>
+            <strong id="livePwm" class="mono ml-1 text-sky-700">120</strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- Hardware Indicators -->
+      <section class="pro-card grid grid-cols-2 gap-3 p-3.5 sm:grid-cols-4">
+        <div class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
+          <div><div class="text-xs font-bold text-slate-800">White LED (PB7)</div><div class="text-[11px] text-slate-500">Normal state</div></div>
+          <span id="hwWhite" class="led-dot bg-slate-300"></span>
+        </div>
+        <div class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
+          <div><div class="text-xs font-bold text-slate-800">Green LED (PB8)</div><div class="text-[11px] text-slate-500">Average / Light tilt</div></div>
+          <span id="hwGreen" class="led-dot bg-slate-300"></span>
+        </div>
+        <div class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
+          <div><div class="text-xs font-bold text-slate-800">Blue LED (PB9)</div><div class="text-[11px] text-slate-500">Hard / Heavy tilt</div></div>
+          <span id="hwBlue" class="led-dot bg-slate-300"></span>
+        </div>
+        <div class="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
+          <div><div class="text-xs font-bold text-slate-800">Buzzer (PA5)</div><div class="text-[11px] text-slate-500">Audible alarm</div></div>
+          <span id="hwBuzzer" class="led-dot bg-slate-300"></span>
+        </div>
+      </section>
+
+      <!-- 3 Reception Zones: NORMAL / AVERAGE (LIGHT_TILT) / HARD (HEAVY_TILT) -->
+      <section class="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <!-- NORMAL -->
+        <article id="cardNormal" class="pro-card flex flex-col justify-between p-5 transition-all">
+          <div>
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="led-dot led-white-on"></span>
+                <div>
+                  <h2 class="text-sm font-extrabold text-slate-900">NORMAL Zone</h2>
+                  <p class="mono text-[11px] text-slate-500">ERR &lt; 0.120g · Motor ON</p>
+                </div>
+              </div>
+              <span id="badgeNormal" class="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">STANDBY</span>
+            </div>
+            <div class="mt-4 grid grid-cols-3 gap-2 text-center">
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div class="text-[10px] text-slate-500">Latest</div>
+                <div id="normLatest" class="mono text-xs font-bold text-slate-900">--</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div class="text-[10px] text-slate-500">Average</div>
+                <div id="normAvg" class="mono text-xs font-bold text-sky-700">--</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div class="text-[10px] text-slate-500">Samples</div>
+                <div id="normCount" class="mono text-xs font-bold text-slate-700">0</div>
+              </div>
+            </div>
+            <div class="mt-3">
+              <div class="mb-1 flex justify-between text-[11px] text-slate-600">
+                <span>Proximity to Tilt Limit</span>
+                <span id="normProxPct" class="mono font-bold">0%</span>
+              </div>
+              <div class="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                <div id="normProxBar" class="h-full rounded-full bg-sky-600 transition-all duration-300" style="width: 0%"></div>
+              </div>
+            </div>
+          </div>
+          <div class="mt-4 rounded-xl border border-slate-200 bg-slate-50/90 p-3">
+            <div class="mb-1 flex items-center justify-between">
+              <span class="text-[11px] font-extrabold text-slate-800">AI Diagnostic (3 Sentences)</span>
+              <span id="normScenarioTag" class="mono rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">N/A</span>
+            </div>
+            <p id="aiNormalMsg" class="text-xs leading-relaxed text-slate-700">
+              Waiting for telemetry data. Once connected, this panel tracks four normal sub-ranges and warns before tilt begins.
+            </p>
+          </div>
+        </article>
+
+        <!-- AVERAGE / LIGHT_TILT -->
+        <article id="cardLight" class="pro-card flex flex-col justify-between p-5 transition-all">
+          <div>
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="led-dot bg-emerald-500"></span>
+                <div>
+                  <h2 class="text-sm font-extrabold text-emerald-900">AVERAGE / LIGHT_TILT</h2>
+                  <p class="mono text-[11px] text-slate-500">0.120g ≤ ERR &lt; 0.450g · PB8</p>
+                </div>
+              </div>
+              <span id="badgeLight" class="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">STANDBY</span>
+            </div>
+            <div class="mt-4 grid grid-cols-3 gap-2 text-center">
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div class="text-[10px] text-slate-500">Latest</div>
+                <div id="lightLatest" class="mono text-xs font-bold text-emerald-700">--</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div class="text-[10px] text-slate-500">Average</div>
+                <div id="lightAvg" class="mono text-xs font-bold text-emerald-800">--</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div class="text-[10px] text-slate-500">Direction</div>
+                <div id="lightDir" class="mono text-xs font-bold text-amber-700">--</div>
+              </div>
+            </div>
+            <div class="mt-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900">
+              Auto-interlock cuts PWM to 0 on PB9/PA9 and holds Green LED (PB8) until balance recovers.
+            </div>
+          </div>
+          <div class="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+            <div class="mb-1 flex items-center justify-between">
+              <span class="text-[11px] font-extrabold text-emerald-900">AI Diagnostic (3 Sentences)</span>
+              <span id="lightDirTag" class="mono rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">LIGHT_TILT</span>
+            </div>
+            <p id="aiLightMsg" class="text-xs leading-relaxed text-slate-700">
+              No average/light tilt frame received yet. Right, left, up, and down advisories update automatically on tilt.
+            </p>
+          </div>
+        </article>
+
+        <!-- HARD / HEAVY_TILT -->
+        <article id="cardHeavy" class="pro-card flex flex-col justify-between p-5 transition-all">
+          <div>
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="led-dot bg-blue-600"></span>
+                <div>
+                  <h2 class="text-sm font-extrabold text-blue-950">HARD / HEAVY_TILT</h2>
+                  <p class="mono text-[11px] text-slate-500">ERR ≥ 0.450g · PB9 + PA5</p>
+                </div>
+              </div>
+              <span id="badgeHeavy" class="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">STANDBY</span>
+            </div>
+            <div class="mt-4 grid grid-cols-3 gap-2 text-center">
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div class="text-[10px] text-slate-500">Latest</div>
+                <div id="heavyLatest" class="mono text-xs font-bold text-blue-700">--</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div class="text-[10px] text-slate-500">Average</div>
+                <div id="heavyAvg" class="mono text-xs font-bold text-rose-700">--</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-2">
+                <div class="text-[10px] text-slate-500">Direction</div>
+                <div id="heavyDir" class="mono text-xs font-bold text-rose-700">--</div>
+              </div>
+            </div>
+            <div class="mt-3 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-[11px] text-blue-950">
+              Critical hazard light &amp; buzzer alert active with immediate motor shutdown to prevent mechanical damage.
+            </div>
+          </div>
+          <div class="mt-4 rounded-xl border border-blue-200 bg-blue-50/40 p-3">
+            <div class="mb-1 flex items-center justify-between">
+              <span class="text-[11px] font-extrabold text-blue-950">AI Diagnostic (3 Sentences)</span>
+              <span id="heavyDirTag" class="mono rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-900">HEAVY_TILT</span>
+            </div>
+            <p id="aiHeavyMsg" class="text-xs leading-relaxed text-slate-700">
+              No heavy/hard tilt frame received yet. Emergency 3-sentence guidance activates on severe deflection.
+            </p>
+          </div>
+        </article>
+      </section>
+
+      <!-- 4 Normal Pre-Tilt Scenarios -->
+      <section class="pro-card p-5">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-extrabold text-slate-900 sm:text-base">Four NORMAL Sub-Range Scenarios (Pre-Tilt Early Warning)</h2>
+            <p class="text-xs text-slate-500">Continuous serial monitoring inside NORMAL detects imminent tilt before crossing 0.120g.</p>
+          </div>
+        </div>
+        <div id="normalScenariosGrid" class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4"></div>
+      </section>
+
+      <!-- Telemetry Error Chart -->
+      <section class="pro-card p-5">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-extrabold text-slate-900 sm:text-base">Tilt Error &amp; Axis Delta Trend</h2>
+            <p class="text-xs text-slate-500">Thresholds: <span class="mono text-emerald-700">0.12g</span> Light · <span class="mono text-blue-700">0.45g</span> Heavy</p>
+          </div>
+          <div class="mono flex items-center gap-3 text-[11px] text-slate-600">
+            <span><i class="mr-1 inline-block h-2 w-2 rounded-full bg-sky-600"></i>ERR</span>
+            <span><i class="mr-1 inline-block h-2 w-2 rounded-full bg-amber-500"></i>|dX|</span>
+            <span><i class="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-500"></i>|dY|</span>
+            <span><i class="mr-1 inline-block h-2 w-2 rounded-full bg-violet-500"></i>|dZ|</span>
+          </div>
+        </div>
+        <div class="h-52 w-full rounded-xl border border-slate-200 bg-slate-50/70 p-2">
+          <canvas id="errorCanvas" class="h-full w-full"></canvas>
+        </div>
+      </section>
+
+      <!-- Bottom Motor State Graph -->
+      <section class="pro-card p-5">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-extrabold text-slate-900 sm:text-base">Motor State Graph (ON / OFF Interlock &amp; PWM)</h2>
+            <p class="text-xs text-slate-500">Plots live motor execution (1 = ON, 0 = OFF) and normalized PWM duty cycle; freezes immediately on Disconnect.</p>
+          </div>
+          <div class="mono flex items-center gap-3 text-[11px] text-slate-600">
+            <span><i class="mr-1 inline-block h-2 w-2 rounded-full bg-emerald-600"></i>Motor State</span>
+            <span><i class="mr-1 inline-block h-2 w-2 rounded-full bg-amber-500"></i>PWM %</span>
+          </div>
+        </div>
+        <div class="h-44 w-full rounded-xl border border-slate-200 bg-slate-50/70 p-2">
+          <canvas id="motorCanvas" class="h-full w-full"></canvas>
+        </div>
+      </section>
+    </div>
+
+    <!-- Compact Side Serial Monitor & Quick Injectors -->
+    <aside class="space-y-4 xl:col-span-3">
+      <div class="pro-card sticky top-20 p-4">
+        <div class="mb-2 flex items-center justify-between">
+          <h2 class="text-sm font-extrabold text-slate-900">Serial Monitor</h2>
+          <button id="btnClearMonitor" class="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100">Clear</button>
+        </div>
+        <div id="serialFeed" class="mono h-72 overflow-y-auto rounded-xl border border-slate-200 bg-slate-950 p-2.5 text-[11px] leading-5 text-emerald-300">
+          <div class="text-slate-400">Ready. Connect Bluetooth/Serial or inject test frames.</div>
+        </div>
+
+        <div class="mt-3">
+          <div class="mb-1.5 text-[11px] font-bold text-slate-700">Quick Firmware Frame Injectors</div>
+          <div class="grid grid-cols-2 gap-1.5 text-[11px]">
+            <button data-inject="norm1" class="inject-btn rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 font-semibold text-slate-800 hover:bg-slate-100">Normal 1</button>
+            <button data-inject="norm4" class="inject-btn rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 font-semibold text-amber-900 hover:bg-amber-100">Pre-Tilt Edge</button>
+            <button data-inject="light_RIGHT" class="inject-btn rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100">Light RIGHT</button>
+            <button data-inject="light_LEFT" class="inject-btn rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100">Light LEFT</button>
+            <button data-inject="light_UP" class="inject-btn rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100">Light UP</button>
+            <button data-inject="light_DOWN" class="inject-btn rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100">Light DOWN</button>
+            <button data-inject="heavy_UP" class="inject-btn rounded-lg border border-blue-300 bg-blue-50 px-2 py-1.5 font-semibold text-blue-900 hover:bg-blue-100">Hard UP</button>
+            <button data-inject="heavy_RIGHT" class="inject-btn rounded-lg border border-blue-300 bg-blue-50 px-2 py-1.5 font-semibold text-blue-900 hover:bg-blue-100">Hard RIGHT</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    const LIGHT_THRESHOLD = 0.120;
+    const HEAVY_THRESHOLD = 0.450;
+    const NUS_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+    const NUS_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+    const NORMAL_SCENARIOS = [
+      {
+        id: 'norm1', name: 'Scenario 1: Locked', range: '0.000–0.040g', min: 0, max: 0.040,
+        ai: [
+          'Keep the STM32 motor running normally as all axes sit tightly around the calibrated baseline.',
+          'The mounting bolts and bearing seats appear solid with no measurable structural shift.',
+          'No intervention is needed right now, though periodic telemetry logging remains active.'
+        ]
+      },
+      {
+        id: 'norm2', name: 'Scenario 2: Steady', range: '0.040–0.075g', min: 0.040, max: 0.075,
+        ai: [
+          'Maintain current PWM duty and continue watching the serial stream for directional drift.',
+          'Minor deflection likely comes from normal rotor harmonics or light cable tension.',
+          'System safety remains intact unless the error trend climbs steadily upward.'
+        ]
+      },
+      {
+        id: 'norm3', name: 'Scenario 3: Drifting', range: '0.075–0.100g', min: 0.075, max: 0.100,
+        ai: [
+          'Reduce PWM speed slightly and inspect which axis (dX or dY) is accumulating bias.',
+          'Early loosening on a bracket or uneven floor support could be starting to pull the frame.',
+          'Correcting alignment now prevents an automatic safety cutoff in the next sub-range.'
+        ]
+      },
+      {
+        id: 'norm4', name: 'Scenario 4: Imminent Tilt', range: '0.100–0.120g', min: 0.100, max: 0.120,
+        ai: [
+          'Prepare to stop the motor immediately because the unit is about to tip into a tilt state.',
+          'A sharp load shift or snagging harness is likely pushing ERR right against 0.120g.',
+          'Crossing this threshold will trip PB8/PB9 protection and cut motor output.'
+        ]
+      }
+    ];
+
+    const TILT_AI = {
+      LIGHT_TILT: {
+        RIGHT: [
+          'Hold the motor stopped and inspect the right-side fasteners before allowing restart.',
+          'Rightward tilt (negative dY) suggests uneven right support or drag pulling the assembly.',
+          'Left unchecked, it can escalate into a hard tilt and wear the gear teeth.'
+        ],
+        LEFT: [
+          'Keep the interlock engaged and level the left side of the base before resuming.',
+          'Leftward tilt (positive dY) indicates a sinking left mount or lateral shaft load.',
+          'Continuing operation under side bias risks premature bearing wear and vibration.'
+        ],
+        UP: [
+          'Verify front-end clearance and release any upward tension pulling the motor nose.',
+          'Upward tilt (negative dX) points to rear-end drop or an obstruction lifting the frame.',
+          'Ignoring this state may cause partial tip-over once torque builds.'
+        ],
+        DOWN: [
+          'Leave the motor off and check the front support pad for compression or slip.',
+          'Downward tilt (positive dX) usually reflects front-heavy loading or weak lower bracing.',
+          'Sustained downward deflection risks impacting the housing against the deck.'
+        ]
+      },
+      HEAVY_TILT: {
+        RIGHT: [
+          'Cut main power immediately and re-anchor the right mounting assembly once safe.',
+          'Severe right deflection indicates a major bracket failure or sudden drop.',
+          'Operating through this alarm risks sheared gears, stripped mounts, or injury.'
+        ],
+        LEFT: [
+          'Kill main power now and inspect the left chassis and MPU-6500 harness thoroughly.',
+          'Severe left deflection signals a hazardous slide or structural collapse.',
+          'Bypassing the PB9/PA5 alarm can cause permanent stator or shaft damage.'
+        ],
+        UP: [
+          'Perform an emergency shutdown and lower the assembly back onto a flat datum.',
+          'Severe upward tilt reflects an extreme pitch inversion or rear anchor release.',
+          'Remaining energized risks cable tear-out and uncontrolled frame fall.'
+        ],
+        DOWN: [
+          'Disconnect supply power immediately and relieve downward load from the shaft.',
+          'Severe downward tilt points to front structural collapse or a heavy impact.',
+          'Restarting under this fault can crack the driver stage or bend the rotor.'
+        ]
+      }
+    };
+
+    const $ = (id) => document.getElementById(id);
+    let linkMode = 'DISCONNECTED'; // DISCONNECTED | DEMO | SERIAL | BLUETOOTH
+    let dataReceived = false;
+    let demoTimer = null;
+    let simPhase = 0;
+
+    let serialPort = null;
+    let serialReader = null;
+    let btDevice = null;
+    let btChar = null;
+    let btLineBuf = '';
+
+    let history = [];
+    let stats = {
+      NORMAL: { sum: 0, count: 0, latest: 0 },
+      LIGHT_TILT: { sum: 0, count: 0, latest: 0, dir: '--' },
+      HEAVY_TILT: { sum: 0, count: 0, latest: 0, dir: '--' }
+    };
+
+    function showToast(msg) {
+      $('toastText').textContent = msg;
+      $('toastBox').classList.remove('hidden');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => $('toastBox').classList.add('hidden'), 4200);
+    }
+    $('toastClose').addEventListener('click', () => $('toastBox').classList.add('hidden'));
+
+    function appendLog(line, cls = 'text-emerald-300') {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.textContent = `${new Date().toLocaleTimeString('en-GB', { hour12: false })} ${line}`;
+      $('serialFeed').appendChild(el);
+      while ($('serialFeed').childNodes.length > 120) $('serialFeed').removeChild($('serialFeed').firstChild);
+      $('serialFeed').scrollTop = $('serialFeed').scrollHeight;
+    }
+
+    function setLinkUi(mode, standbyMsg) {
+      linkMode = mode;
+      const connected = mode !== 'DISCONNECTED';
+      $('btnDisconnect').disabled = !connected;
+
+      if (!connected) {
+        $('connBadge').className = 'inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700';
+        $('connBadge').innerHTML = '<span class="h-2 w-2 rounded-full bg-slate-400"></span>DISCONNECTED';
+        $('linkSignal').className = 'h-2.5 w-2.5 rounded-full bg-slate-400';
+        $('linkStatusText').textContent = standbyMsg || 'Disconnected — Link halted, timers cleared, and telemetry paused.';
+        document.body.classList.remove('in-heavy-danger');
+        $('hwWhite').className = 'led-dot bg-slate-300';
+        $('hwGreen').className = 'led-dot bg-slate-300';
+        $('hwBlue').className = 'led-dot bg-slate-300';
+        $('hwBuzzer').className = 'led-dot bg-slate-300';
+        $('bannerTitle').textContent = 'Disconnected — Platform Halted';
+        $('bannerTag').textContent = 'OFFLINE';
+        $('bannerSub').textContent = 'All streams, timers, and alerts are stopped. Reconnect to resume.';
+        return;
+      }
+
+      const label = mode === 'BLUETOOTH' ? 'BT CONNECTED' : mode === 'SERIAL' ? 'SERIAL CONNECTED' : 'DEMO ACTIVE';
+      $('connBadge').className = 'inline-flex items-center gap-1.5 rounded-full border border-sky-300 bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-800';
+      $('connBadge').innerHTML = `<span class="h-2 w-2 rounded-full bg-sky-600 animate-pulse"></span>${label}`;
+      $('linkSignal').className = 'h-2.5 w-2.5 rounded-full bg-emerald-500 animate-ping';
+      $('linkStatusText').textContent = standbyMsg || 'Connected — Ready to receive data (waiting for incoming telemetry...)';
+    }
+
+    async function disconnectAll() {
+      if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+      try { if (serialReader) { await serialReader.cancel(); serialReader = null; } } catch (_) {}
+      try { if (serialPort) { await serialPort.close(); serialPort = null; } } catch (_) {}
+      try {
+        if (btChar) { await btChar.stopNotifications(); btChar = null; }
+        if (btDevice && btDevice.gatt && btDevice.gatt.connected) btDevice.gatt.disconnect();
+        btDevice = null;
+      } catch (_) {}
+      dataReceived = false;
+      setLinkUi('DISCONNECTED', 'Disconnected — Stream closed, timers cleared, and charts frozen.');
+      appendLog('[LINK] Disconnected and halted.', 'text-rose-400');
+      showToast('Disconnected cleanly');
+    }
+
+    function classify(dx, dy, dz, forcedStatus = null, forcedTilt = null) {
+      const err = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      let tilt = forcedTilt || 'NONE';
+      if (!forcedTilt && err >= LIGHT_THRESHOLD) {
+        tilt = Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 'UP' : 'DOWN') : (dy < 0 ? 'RIGHT' : 'LEFT');
+      }
+      const status = forcedStatus || (err >= HEAVY_THRESHOLD ? 'HEAVY_TILT' : err >= LIGHT_THRESHOLD ? 'LIGHT_TILT' : 'NORMAL');
+      const dirKey = ['RIGHT', 'LEFT', 'UP', 'DOWN'].includes(tilt) ? tilt : 'RIGHT';
+      const scenario = NORMAL_SCENARIOS.find((s) => err >= s.min && err < s.max) || NORMAL_SCENARIOS[3];
+      return { status, tilt, dirKey, err, dx, dy, dz, scenario };
+    }
+
+    function parseLine(line) {
+      if (!line.includes('STATUS=')) return null;
+      const pick = (k) => { const m = line.match(new RegExp(`${k}=([^|\\s]+)`, 'i')); return m ? m[1] : null; };
+      const status = pick('STATUS') || 'NORMAL';
+      const tilt = pick('TILT') || 'NONE';
+      const dx = parseFloat(pick('dX') ?? pick('X')) || 0;
+      const dy = parseFloat(pick('dY') ?? pick('Y')) || 0;
+      const dz = parseFloat(pick('dZ') ?? pick('Z')) || 0;
+      const errNum = parseFloat(pick('ERR'));
+      const motor = pick('MOTOR') || (status === 'NORMAL' ? 'ON' : 'OFF');
+      const dir = pick('DIR') || 'FWD';
+      const pwm = parseInt(pick('PWM'), 10);
+      const c = classify(dx, dy, dz, status, tilt);
+      return { ...c, err: Number.isFinite(errNum) ? errNum : c.err, motor, dir, pwm: Number.isFinite(pwm) ? pwm : 120 };
+    }
+
+    function renderNormalScenarios(activeId) {
+      $('normalScenariosGrid').innerHTML = NORMAL_SCENARIOS.map((s) => `
+        <div class="rounded-xl border p-3.5 transition ${s.id === activeId ? 'border-sky-500 bg-sky-50/70' : 'border-slate-200 bg-slate-50/50 opacity-80'}">
+          <div class="flex items-center justify-between gap-1">
+            <span class="text-xs font-extrabold text-slate-900">${s.name}</span>
+            <span class="mono rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">${s.range}</span>
+          </div>
+          <p class="mt-2 text-[11px] leading-relaxed text-slate-700">${s.ai.join(' ')}</p>
+        </div>
+      `).join('');
+    }
+
+    function ingestFrame(pkt, rawLine) {
+      if (linkMode === 'DISCONNECTED') return;
+      if (!dataReceived) {
+        dataReceived = true;
+        setLinkUi(linkMode, `Connected — Receiving live telemetry (${linkMode}).`);
+      }
+
+      if (pkt.status === 'NORMAL') {
+        stats.NORMAL.count++; stats.NORMAL.sum += pkt.err; stats.NORMAL.latest = pkt.err;
+      } else if (pkt.status === 'LIGHT_TILT') {
+        stats.LIGHT_TILT.count++; stats.LIGHT_TILT.sum += pkt.err; stats.LIGHT_TILT.latest = pkt.err; stats.LIGHT_TILT.dir = pkt.dirKey;
+      } else {
+        stats.HEAVY_TILT.count++; stats.HEAVY_TILT.sum += pkt.err; stats.HEAVY_TILT.latest = pkt.err; stats.HEAVY_TILT.dir = pkt.dirKey;
+      }
+
+      const motorOn = pkt.motor.toUpperCase() === 'ON' && pkt.status === 'NORMAL' ? 1 : 0;
+      history.push({ t: Date.now(), err: pkt.err, dx: pkt.dx, dy: pkt.dy, dz: pkt.dz, motorOn, pwm: pkt.pwm });
+      if (history.length > 90) history.shift();
+
+      const isNorm = pkt.status === 'NORMAL';
+      const isLight = pkt.status === 'LIGHT_TILT';
+      const isHeavy = pkt.status === 'HEAVY_TILT';
+
+      document.body.classList.toggle('in-heavy-danger', isHeavy);
+      $('cardNormal').className = `pro-card flex flex-col justify-between p-5 transition-all ${isNorm ? 'card-active-normal' : 'opacity-75'}`;
+      $('cardLight').className = `pro-card flex flex-col justify-between p-5 transition-all ${isLight ? 'card-active-light' : 'opacity-75'}`;
+      $('cardHeavy').className = `pro-card flex flex-col justify-between p-5 transition-all ${isHeavy ? 'card-active-heavy' : 'opacity-75'}`;
+
+      $('badgeNormal').textContent = isNorm ? 'ACTIVE' : 'STANDBY';
+      $('badgeLight').textContent = isLight ? 'ALERT' : 'STANDBY';
+      $('badgeHeavy').textContent = isHeavy ? 'DANGER' : 'STANDBY';
+
+      $('hwWhite').className = `led-dot ${isNorm ? 'led-white-on' : 'bg-slate-300'}`;
+      $('hwGreen').className = `led-dot ${isLight ? 'led-green-on' : 'bg-slate-300'}`;
+      $('hwBlue').className = `led-dot ${isHeavy ? 'led-blue-on' : 'bg-slate-300'}`;
+      $('hwBuzzer').className = `led-dot ${isHeavy ? 'buzzer-on' : 'bg-slate-300'}`;
+
+      $('normLatest').textContent = `${stats.NORMAL.latest.toFixed(3)}g`;
+      $('normAvg').textContent = stats.NORMAL.count ? `${(stats.NORMAL.sum / stats.NORMAL.count).toFixed(3)}g` : '--';
+      $('normCount').textContent = String(stats.NORMAL.count);
+
+      $('lightLatest').textContent = stats.LIGHT_TILT.count ? `${stats.LIGHT_TILT.latest.toFixed(3)}g` : '--';
+      $('lightAvg').textContent = stats.LIGHT_TILT.count ? `${(stats.LIGHT_TILT.sum / stats.LIGHT_TILT.count).toFixed(3)}g` : '--';
+      $('lightDir').textContent = stats.LIGHT_TILT.dir;
+
+      $('heavyLatest').textContent = stats.HEAVY_TILT.count ? `${stats.HEAVY_TILT.latest.toFixed(3)}g` : '--';
+      $('heavyAvg').textContent = stats.HEAVY_TILT.count ? `${(stats.HEAVY_TILT.sum / stats.HEAVY_TILT.count).toFixed(3)}g` : '--';
+      $('heavyDir').textContent = stats.HEAVY_TILT.dir;
+
+      const pct = Math.min(100, Math.round((pkt.err / LIGHT_THRESHOLD) * 100));
+      $('normProxPct').textContent = `${pct}%`;
+      $('normProxBar').style.width = `${pct}%`;
+
+      $('normScenarioTag').textContent = pkt.scenario.name.split(':')[0];
+      $('aiNormalMsg').textContent = pkt.scenario.ai.join(' ');
+      $('lightDirTag').textContent = `LIGHT_${stats.LIGHT_TILT.dir === '--' ? pkt.dirKey : stats.LIGHT_TILT.dir}`;
+      $('aiLightMsg').textContent = TILT_AI.LIGHT_TILT[pkt.dirKey].join(' ');
+      $('heavyDirTag').textContent = `HEAVY_${stats.HEAVY_TILT.dir === '--' ? pkt.dirKey : stats.HEAVY_TILT.dir}`;
+      $('aiHeavyMsg').textContent = TILT_AI.HEAVY_TILT[pkt.dirKey].join(' ');
+
+      $('liveTilt').textContent = pkt.tilt;
+      $('liveMotor').textContent = motorOn ? 'ON' : 'OFF';
+      $('livePwm').textContent = String(pkt.pwm);
+
+      if (isHeavy) {
+        $('bannerTitle').textContent = `DANGER ALARM — HEAVY_TILT (${pkt.tilt})`;
+        $('bannerTag').textContent = 'PB9 + PA5 ALARM';
+        $('bannerSub').textContent = TILT_AI.HEAVY_TILT[pkt.dirKey][0];
+      } else if (isLight) {
+        $('bannerTitle').textContent = `CAUTION — LIGHT_TILT (${pkt.tilt})`;
+        $('bannerTag').textContent = 'PB8 INTERLOCK';
+        $('bannerSub').textContent = TILT_AI.LIGHT_TILT[pkt.dirKey][0];
+      } else {
+        $('bannerTitle').textContent = pkt.scenario.id === 'norm4' ? 'Early Warning: Motor About to Tilt!' : 'Normal Operation';
+        $('bannerTag').textContent = pkt.scenario.name;
+        $('bannerSub').textContent = pkt.scenario.ai[0];
+      }
+
+      renderNormalScenarios(isNorm ? pkt.scenario.id : null);
+      if (rawLine) appendLog(rawLine, isHeavy ? 'text-sky-300' : isLight ? 'text-amber-300' : 'text-emerald-300');
+      drawErrorChart();
+      drawMotorChart();
+    }
+
+    function drawErrorChart() {
+      const c = $('errorCanvas');
+      const dpr = window.devicePixelRatio || 1;
+      const r = c.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      c.width = r.width * dpr; c.height = r.height * dpr;
+      const ctx = c.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const padL = 36, padR = 10, padT = 10, padB = 20, w = r.width - padL - padR, h = r.height - padT - padB;
+      const yOf = (v) => padT + h - Math.min(1, v / 1.0) * h;
+
+      [0, 0.12, 0.45, 0.9].forEach((val) => {
+        const y = yOf(val);
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(r.width - padR, y);
+        ctx.strokeStyle = val === 0.12 ? 'rgba(16,185,129,0.5)' : val === 0.45 ? 'rgba(37,99,235,0.55)' : 'rgba(15,23,42,0.1)';
+        ctx.stroke();
+        ctx.fillStyle = '#64748b'; ctx.font = '10px IBM Plex Mono'; ctx.fillText(val.toFixed(2), 2, y + 3);
+      });
+      if (history.length < 2) return;
+      const plot = (fn, color, lw) => {
+        ctx.beginPath();
+        history.forEach((p, i) => {
+          const x = padL + (i / (history.length - 1)) * w;
+          const y = yOf(fn(p));
+          i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.stroke();
+      };
+      plot((p) => Math.abs(p.dx), '#f59e0b', 1.3);
+      plot((p) => Math.abs(p.dy), '#10b981', 1.3);
+      plot((p) => Math.abs(p.dz), '#8b5cf6', 1.3);
+      plot((p) => p.err, '#0284c7', 2.2);
+    }
+
+    function drawMotorChart() {
+      const c = $('motorCanvas');
+      const dpr = window.devicePixelRatio || 1;
+      const r = c.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      c.width = r.width * dpr; c.height = r.height * dpr;
+      const ctx = c.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const padL = 36, padR = 10, padT = 12, padB = 22, w = r.width - padL - padR, h = r.height - padT - padB;
+
+      ctx.strokeStyle = 'rgba(15,23,42,0.12)';
+      ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(r.width - padR, padT); ctx.moveTo(padL, padT + h); ctx.lineTo(r.width - padR, padT + h); ctx.stroke();
+      ctx.fillStyle = '#64748b'; ctx.font = '10px IBM Plex Mono';
+      ctx.fillText('ON', 8, padT + 6); ctx.fillText('OFF', 6, padT + h);
+
+      if (history.length < 2) return;
+      // PWM % line
+      ctx.beginPath();
+      history.forEach((p, i) => {
+        const x = padL + (i / (history.length - 1)) * w;
+        const y = padT + h - (Math.min(255, p.pwm) / 255) * h;
+        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 1.5; ctx.stroke();
+
+      // Stepped Motor ON/OFF state
+      ctx.beginPath();
+      history.forEach((p, i) => {
+        const x = padL + (i / (history.length - 1)) * w;
+        const y = p.motorOn ? padT + 4 : padT + h - 2;
+        if (i === 0) ctx.moveTo(x, y);
+        else {
+          const prevY = history[i - 1].motorOn ? padT + 4 : padT + h - 2;
+          ctx.lineTo(x, prevY);
+          ctx.lineTo(x, y);
+        }
+      });
+      ctx.strokeStyle = '#059669'; ctx.lineWidth = 2.4; ctx.stroke();
+    }
+
+    const PRESETS = {
+      norm1: [0.015, -0.012, 0.008, 'NORMAL', 'NONE', 'ON', 120],
+      norm4: [-0.088, -0.065, 0.025, 'NORMAL', 'NONE', 'ON', 120],
+      light_RIGHT: [-0.05, -0.28, -0.04, 'LIGHT_TILT', 'RIGHT', 'OFF', 120],
+      light_LEFT: [0.04, 0.29, -0.03, 'LIGHT_TILT', 'LEFT', 'OFF', 120],
+      light_UP: [-0.30, 0.04, -0.05, 'LIGHT_TILT', 'UP', 'OFF', 120],
+      light_DOWN: [0.31, -0.03, -0.04, 'LIGHT_TILT', 'DOWN', 'OFF', 120],
+      heavy_UP: [-0.62, 0.06, -0.14, 'HEAVY_TILT', 'UP', 'OFF', 120],
+      heavy_RIGHT: [-0.09, -0.56, -0.10, 'HEAVY_TILT', 'RIGHT', 'OFF', 120]
+    };
+
+    document.querySelectorAll('.inject-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (linkMode === 'DISCONNECTED') setLinkUi('DEMO', 'Connected — Ready to receive data (injecting frame).');
+        const [dx, dy, dz, st, tl, m, pwm] = PRESETS[btn.dataset.inject];
+        const err = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const line = `STATUS=${st} | TILT=${tl} | ERR=${err.toFixed(3)} | dX=${dx.toFixed(3)} | dY=${dy.toFixed(3)} | dZ=${dz.toFixed(3)} | MOTOR=${m} | DIR=FWD | PWM=${pwm}`;
+        ingestFrame(parseLine(line), line);
+      });
+    });
+
+    $('btnDemoMode').addEventListener('click', async () => {
+      await disconnectAll();
+      setLinkUi('DEMO', 'Connected — Ready to receive data (waiting for incoming telemetry...)');
+      appendLog('[DEMO] Connected. Standby for telemetry...', 'text-sky-300');
+      demoTimer = setInterval(() => {
+        simPhase += 0.25;
+        const cyc = simPhase % 24;
+        const amp = cyc < 5 ? 0.025 : cyc < 10 ? 0.088 : cyc < 14 ? 0.112 : cyc < 19 ? 0.31 : 0.56;
+        const dx = Math.cos(simPhase * 0.7) * amp * 0.75;
+        const dy = Math.sin(simPhase * 0.5) * amp * 0.75;
+        const dz = Math.sin(simPhase * 0.3) * amp * 0.2;
+        const c = classify(dx, dy, dz);
+        const motor = c.status === 'NORMAL' ? 'ON' : 'OFF';
+        const line = `STATUS=${c.status} | TILT=${c.tilt} | ERR=${c.err.toFixed(3)} | dX=${dx.toFixed(3)} | dY=${dy.toFixed(3)} | dZ=${dz.toFixed(3)} | MOTOR=${motor} | DIR=FWD | PWM=120`;
+        ingestFrame(parseLine(line), line);
+      }, 750);
+    });
+
+    $('btnSerialConnect').addEventListener('click', async () => {
+      if (!('serial' in navigator)) return showToast('Web Serial requires Chrome or Edge over HTTPS/localhost.');
+      try {
+        await disconnectAll();
+        serialPort = await navigator.serial.requestPort();
+        await serialPort.open({ baudRate: 115200 });
+        setLinkUi('SERIAL', 'Connected — Ready to receive data (waiting for incoming telemetry...)');
+        appendLog('[SERIAL] Connected at 115200. Standby for data...', 'text-sky-300');
+        const dec = new TextDecoder();
+        let buf = '';
+        while (serialPort.readable) {
+          serialReader = serialPort.readable.getReader();
+          try {
+            while (true) {
+              const { value, done } = await serialReader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              const parts = buf.split(/\r?\n/);
+              buf = parts.pop() || '';
+              for (const l of parts) {
+                const pkt = parseLine(l.trim());
+                if (pkt) ingestFrame(pkt, l.trim());
+              }
+            }
+          } finally { serialReader.releaseLock(); }
+        }
+      } catch (e) { showToast(`Serial error: ${e.message || e}`); }
+    });
+
+    $('btnBtConnect').addEventListener('click', async () => {
+      if (!('bluetooth' in navigator)) return showToast('Web Bluetooth is not supported in this browser.');
+      try {
+        await disconnectAll();
+        btDevice = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: [NUS_SERVICE]
+        });
+        btDevice.addEventListener('gattserverdisconnected', () => {
+          if (linkMode === 'BLUETOOTH') disconnectAll();
+        });
+        const server = await btDevice.gatt.connect();
+        setLinkUi('BLUETOOTH', `Connected (${btDevice.name || 'BLE Device'}) — Ready to receive data (waiting for incoming telemetry...)`);
+        appendLog(`[BT] Connected to ${btDevice.name || 'BLE Device'}. Standby for data...`, 'text-sky-300');
+        const svc = await server.getPrimaryService(NUS_SERVICE);
+        btChar = await svc.getCharacteristic(NUS_TX);
+        await btChar.startNotifications();
+        btChar.addEventListener('characteristicvaluechanged', (ev) => {
+          btLineBuf += new TextDecoder().decode(ev.target.value);
+          const parts = btLineBuf.split(/\r?\n/);
+          btLineBuf = parts.pop() || '';
+          for (const l of parts) {
+            const pkt = parseLine(l.trim());
+            if (pkt) ingestFrame(pkt, l.trim());
+          }
+        });
+      } catch (e) { showToast(`Bluetooth error: ${e.message || e}`); }
+    });
+
+    $('btnDisconnect').addEventListener('click', disconnectAll);
+    $('btnClearMonitor').addEventListener('click', () => { $('serialFeed').innerHTML = ''; });
+    $('btnExportCsv').addEventListener('click', () => {
+      if (!history.length) return showToast('No telemetry records to export.');
+      const csv = ['timestamp,ERR,dX,dY,dZ,motorOn,pwm', ...history.map((h) => `${new Date(h.t).toISOString()},${h.err.toFixed(4)},${h.dx.toFixed(4)},${h.dy.toFixed(4)},${h.dz.toFixed(4)},${h.motorOn},${h.pwm}`)].join('\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      a.download = 'stm32-motor-telemetry.csv';
+      a.click();
+    });
+
+    window.addEventListener('resize', () => { drawErrorChart(); drawMotorChart(); });
+    renderNormalScenarios(null);
+    setLinkUi('DISCONNECTED');
+  </script>
+</body>
+</html>
